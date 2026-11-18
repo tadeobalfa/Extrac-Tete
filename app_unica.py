@@ -191,6 +191,40 @@ label {
     color: #f2eaff !important;
 }
 
+/* Cuadros de aviso (st.warning / st.error / st.info / st.success):
+   el fondo es claro, así que el texto va oscuro. La regla de arriba
+   (texto casi blanco) los dejaba ilegibles. */
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] li,
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] strong,
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] span,
+div[role="alert"] [data-testid="stMarkdownContainer"] p,
+div[role="alert"] [data-testid="stMarkdownContainer"] li,
+div[role="alert"] [data-testid="stMarkdownContainer"] strong {
+    color: #2a1a00 !important;
+}
+[data-testid="stAlertContentError"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stAlertContentError"] [data-testid="stMarkdownContainer"] li,
+[data-testid="stAlertContentError"] [data-testid="stMarkdownContainer"] strong {
+    color: #5c0a0a !important;
+}
+[data-testid="stAlertContentInfo"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stAlertContentInfo"] [data-testid="stMarkdownContainer"] li,
+[data-testid="stAlertContentInfo"] [data-testid="stMarkdownContainer"] strong {
+    color: #0b2a55 !important;
+}
+[data-testid="stAlertContentSuccess"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stAlertContentSuccess"] [data-testid="stMarkdownContainer"] li,
+[data-testid="stAlertContentSuccess"] [data-testid="stMarkdownContainer"] strong {
+    color: #0b3d1f !important;
+}
+[data-testid="stAlert"] code,
+div[role="alert"] code {
+    color: #3a2a55 !important;
+    background: rgba(0,0,0,0.06) !important;
+    white-space: normal !important;
+}
+
 header {visibility: hidden;}
 #MainMenu {visibility: hidden;}
 footer {visibility: hidden;}
@@ -1878,24 +1912,42 @@ Para ver más información técnica, revisá la pestaña **Registro**."""
     )
 
 # ===== Formato de las hojas del Excel =====
+def _with_periodo(df: pd.DataFrame) -> pd.DataFrame:
+    """Agrega la columna A 'Periodo' (mes-año de cada movimiento) para el Excel."""
+    out = df.copy()
+    fechas = pd.to_datetime(out["Fecha"], errors="coerce")
+    out.insert(0, "Periodo", fechas.dt.to_period("M").dt.to_timestamp())
+    return out
+
+
 def _format_sheet(writer, sheet_name: str, df_sheet: pd.DataFrame, effective_bank: str):
-    """Importes con separador de miles, encabezado fijo y filtros."""
+    """Periodo mes-año, importes con separador de miles, encabezado fijo y filtros.
+    df_sheet debe venir con la columna 'Periodo' primero (ver _with_periodo)."""
     wb = writer.book
     ws = writer.sheets[sheet_name]
 
     fmt_head = wb.add_format({"bold": True, "bg_color": "#D9E1F2", "border": 1, "valign": "vcenter"})
+    fmt_periodo = wb.add_format({"num_format": "mmm-yy", "align": "right"})
     fmt_money = wb.add_format({"num_format": '#,##0.00;-#,##0.00;"-"'})   # el 0 se ve como "-"
     fmt_saldo = wb.add_format({"num_format": "#,##0.00;-#,##0.00;0.00"})
 
-    if effective_bank == "SUPERVIELLE 2":
-        ws.set_column("A:A", 18, wb.add_format({"num_format": "dd/mm/yyyy hh:mm"}))
-    else:
-        ws.set_column("A:A", 12, wb.add_format({"num_format": "dd/mm/yyyy"}))
+    # A: Periodo (oct-26). Se reescriben las celdas porque pandas les pone dd/mm/yyyy.
+    ws.set_column("A:A", 10, fmt_periodo)
+    for r, val in enumerate(df_sheet["Periodo"], start=1):
+        if pd.notna(val):
+            ws.write_datetime(r, 0, pd.Timestamp(val).to_pydatetime(), fmt_periodo)
+        else:
+            ws.write_blank(r, 0, None, fmt_periodo)
 
-    ws.set_column("B:B", 90)
-    ws.set_column("C:C", 28)
-    ws.set_column("D:E", 16, fmt_money)
-    ws.set_column("F:F", 18, fmt_saldo)
+    if effective_bank == "SUPERVIELLE 2":
+        ws.set_column("B:B", 18, wb.add_format({"num_format": "dd/mm/yyyy hh:mm"}))
+    else:
+        ws.set_column("B:B", 12, wb.add_format({"num_format": "dd/mm/yyyy"}))
+
+    ws.set_column("C:C", 90)
+    ws.set_column("D:D", 28)
+    ws.set_column("E:F", 16, fmt_money)
+    ws.set_column("G:G", 18, fmt_saldo)
 
     for col_idx, col_name in enumerate(df_sheet.columns):
         ws.write(0, col_idx, col_name, fmt_head)
@@ -2129,7 +2181,7 @@ def _build_output(items, errors, bank, add_blank, progress_box, total_inputs):
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="xlsxwriter", datetime_format="dd/mm/yyyy") as writer:
             for cta in sheet_order:
-                df_sheet = _append_blocks(account_map[cta])
+                df_sheet = _with_periodo(_append_blocks(account_map[cta]))
                 sheet_name = str(cta)[:31]
                 df_sheet.to_excel(writer, index=False, sheet_name=sheet_name)
 
@@ -2208,9 +2260,10 @@ def _build_output(items, errors, bank, add_blank, progress_box, total_inputs):
 
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="xlsxwriter", datetime_format="dd/mm/yyyy") as writer:
-            result.to_excel(writer, index=False, sheet_name="Extractos")
+            result_xls = _with_periodo(result)
+            result_xls.to_excel(writer, index=False, sheet_name="Extractos")
 
-            _format_sheet(writer, "Extractos", result, effective_bank)
+            _format_sheet(writer, "Extractos", result_xls, effective_bank)
 
         excel_name = f"EXTRACTOS_{effective_bank}.xlsx"
 
