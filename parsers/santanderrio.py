@@ -194,6 +194,7 @@ def parse_pdf(file_bytes: bytes) -> pd.DataFrame:
     # otra en dólares. Cada movimiento queda etiquetado con su cuenta y la
     # app arma una hoja del Excel por cuenta.
     section_usd = False
+    fecha_hasta = None             # "Hasta: 30/01/26" (cierre del resumen)
     current_account = ""
     acct_start = 0                 # índice en records donde arrancó la cuenta actual
     acct_info = {}                 # cuenta -> (fecha saldo inicial, saldo inicial)
@@ -211,6 +212,11 @@ def parse_pdf(file_bytes: bytes) -> pd.DataFrame:
     # en algunos Santander el Saldo Inicial y los movimientos arrancan en página 1.
     if True:
         for text in _page_texts(file_bytes):
+
+            if fecha_hasta is None:
+                mh = re.search(r"Hasta:\s*(\d{2}/\d{2}/\d{2})\b", text)
+                if mh:
+                    fecha_hasta = mh.group(1)
 
             for raw in text.split("\n"):
                 line = raw.strip()
@@ -384,7 +390,8 @@ def parse_pdf(file_bytes: bytes) -> pd.DataFrame:
     for cta in account_order:
         if cta not in with_movs and cta in acct_info:
             fecha_ini, saldo_ini = acct_info[cta]
-            records.append([fecha_ini, "Sin movimientos en el período", 0.0, 0.0, round(saldo_ini, 2), cta])
+            # fecha de cierre del resumen (así el Periodo del Excel es el mes correcto)
+            records.append([fecha_hasta or fecha_ini, "Sin movimientos en el período", 0.0, 0.0, round(saldo_ini, 2), cta])
 
     cols = ["Fecha", "Descripción", "Débito", "Crédito", "Saldo", "Cuenta"]
     df = pd.DataFrame(records, columns=cols)
