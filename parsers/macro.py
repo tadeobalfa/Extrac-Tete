@@ -117,6 +117,9 @@ def parse_pdf(file_bytes: bytes) -> pd.DataFrame:
                     nums = MONEY_RE.findall(line)
                     if nums:
                         info[current]["saldo_fin"] = to_number(nums[-1])
+                    mdf = re.search(r"(\d{2}/\d{2}/\d{4})", line)
+                    if mdf:
+                        info[current]["fecha_fin"] = mdf.group(1)
                     in_detail = False
                     continue
 
@@ -151,7 +154,9 @@ def parse_pdf(file_bytes: bytes) -> pd.DataFrame:
     for cta in order:
         if cta not in with_movs and "saldo_ini" in info[cta]:
             saldo = info[cta].get("saldo_fin", info[cta]["saldo_ini"])
-            rows.append([info[cta].get("fecha_ini"), "Sin movimientos en el período", 0.0, 0.0, round(saldo, 2), cta])
+            # fecha de cierre (así el Periodo del Excel es el mes del resumen)
+            fecha = info[cta].get("fecha_fin") or info[cta].get("fecha_ini")
+            rows.append([fecha, "Sin movimientos en el período", 0.0, 0.0, round(saldo, 2), cta])
 
     df = pd.DataFrame(rows, columns=cols)
     if df.empty:
