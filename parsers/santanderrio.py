@@ -8,7 +8,8 @@ import pdfplumber
 
 
 DATE_START = re.compile(r"^\d{2}/\d{2}/\d{2}")
-MONEY_RE = re.compile(r"[−-]?\$?\s?\d{1,3}(?:\.\d{3})*,\d{2}-?")
+# (?<![\d.,]) evita tomar "600,00" de un importe sin puntos como "28600,00"
+MONEY_RE = re.compile(r"[−-]?\$?\s?(?<![\d.,])\d{1,3}(?:\.\d{3})*,\d{2}-?")
 SALDO_INICIAL_RE = re.compile(r"saldo\s+inicial", re.IGNORECASE)
 STOP_RE = re.compile(r"^\s*Saldo total(?! en cuentas)", re.IGNORECASE)
 PAGE_FOOTER_RE = re.compile(r"^\s*\d+\s*-\s*\d+\s*$")
@@ -19,9 +20,11 @@ PERCENT_RE = re.compile(r"\d{1,3}(?:,\d+)?\s*%")
 # Líneas de detalle de retenciones/percepciones (SIRCREB, etc.):
 #   "Resp:30717568024 / 4,50% sobre $200.730,96"
 #   "Cta orig: 205-039065/9 - base impo. usd141,52"   (imp. 25.413 de la cta en dólares)
+#   "Total depositos del dia $ 28600,00"   (informativo: total en dólares depositado ese día)
 # El monto que traen es la BASE de cálculo, no un saldo ni un movimiento.
 DETAIL_LINE_RE = re.compile(
-    r"^(?:\d{2}/\d{2}/\d{2}\s+)?(?:Resp(?:onsable)?\s*:|.*%\s*sobre\s*\$|Cta\.?\s*orig|.*base\s+impo)",
+    r"^(?:\d{2}/\d{2}/\d{2}\s+)?(?:Resp(?:onsable)?\s*:|.*%\s*sobre\s*\$|Cta\.?\s*orig|.*base\s+impo"
+    r"|Total\s+dep[oó]sitos\s+del\s+d[ií]a)",
     re.IGNORECASE,
 )
 
