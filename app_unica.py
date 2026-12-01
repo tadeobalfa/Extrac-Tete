@@ -1176,6 +1176,11 @@ def detect_bank(raw_bytes: bytes) -> Optional[str]:
     if "FECHA ORIGEN CONCEPTO" in txt or ("AVBB" in txt and "CUENTAS Y PAQUETES" in txt):
         return "BBVA"
 
+    # Supervielle "Movimientos de cuenta" (formato 2 nuevo): no trae el nombre
+    # del banco; encabezado "FechaHoraConcepto" y CBU del banco 027.
+    if "FECHAHORACONCEPTO" in txt.replace(" ", "") and re.search(r"\b027\d{19}\b", txt):
+        return "SUPERVIELLE 2"
+
     # Macro: CBU con código de banco 285 en "Clave Bancaria Uniforme para
     # Debito Directo". Algunos extractos no traen "BANCO MACRO" en el texto.
     if re.search(r"CLAVE BANCARIA UNIFORME PARA DEBITO DIRECTO:\s*285", txt):
