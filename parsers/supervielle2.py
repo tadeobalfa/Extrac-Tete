@@ -91,7 +91,8 @@ def _append_text(base: str, extra: str) -> str:
     return f"{base} {extra}".strip()
 
 
-def parse_pdf(file_bytes: bytes) -> pd.DataFrame:
+def _parse_pdf_tabla_lineas(file_bytes: bytes) -> pd.DataFrame:
+    """Versión anterior: tabla con líneas y fecha 'AAAA/MM/DD HH:MM'."""
     rows = []
 
     # Movimiento actualmente abierto
@@ -239,3 +240,118 @@ def parse_pdf(file_bytes: bytes) -> pd.DataFrame:
         ])
 
     return pd.DataFrame(out, columns=["Fecha", "Descripción", "Débito", "Crédito", "Saldo"])
+
+
+# =====================================================================
+# Formato "Movimientos de cuenta" (openhtmltopdf), sin líneas de tabla:
+#   FechaHoraConcepto Detalle Débito Crédito Saldo
+#   30/10   23:  Impuesto Débitos y          0,89  0,00  253.861,39
+#   /2026   04   Créditos/DB
+# - Fecha "dd/mm" + "/aaaa" y hora "hh:" + "mm" en dos renglones.
+# - Cada fila es un bloque con fondo (rectángulos): se usan sus límites
+#   para separar los movimientos y las columnas.
+# - Una fila puede seguir en la hoja siguiente (sin fecha al inicio).
+# - Viene del más reciente al más antiguo: se invierte.
+# =====================================================================
+COLS2 = ["fecha", "hora", "concepto", "detalle", "deb", "cred", "saldo"]
+MONEY2_RE = re.compile(r"^-?\d{1,3}(?:\.\d{3})*,\d{2}$")
+DDMM_RE = re.compile(r"(\d{2})/(\d{2})")
+YEAR_RE = re.compile(r"/(\d{4})")
+
+
+def _layout_from_rects(page):
+    """Límites de filas y columnas a partir de los fondos de las celdas."""
+    rects = [r for r in page.rects if r["height"] > 8]
+    first_col = [r for r in rects if 40 <= r["x0"] <= 46 and 60 <= r["x1"] <= 72]
+    bands = sorted({(round(r["top"], 1), round(r["bottom"], 1)) for r in first_col})
+    if not bands:
+        return None, None
+    # columnas: rectángulos que comparten la primera banda
+    t0, b0 = bands[0]
+    cols = sorted({(round(r["x0"]), round(r["x1"])) for r in rects
+                   if abs(r["top"] - t0) < 1 and abs(r["bottom"] - b0) < 1})
+    if len(cols) < 7:
+        return bands, None
+    return bands, [c[0] for c in cols[:7]] + [cols[6][1]]
+
+
+def _txt(ws):
+    ws = sorted(ws, key=lambda w: (round(w["top"]), w["x0"]))
+    return re.sub(r"\s+", " ", " ".join(w["text"] for w in ws)).strip()
+
+
+def _parse_pdf_movimientos(file_bytes: bytes) -> pd.DataFrame:
+    filas = []
+    bounds = None
+
+    with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+        for page in pdf.pages:
+            bands, b = _layout_from_rects(page)
+            bounds = b or bounds
+            if not bands or not bounds:
+                continue
+            words = page.extract_words()
+            for top, bottom in bands:
+                band = [w for w in words if top - 1 <= (w["top"] + w["bottom"]) / 2 <= bottom + 1]
+                if not band:
+                    continue
+                cells = {c: [] for c in COLS2}
+                for w in band:
+                    xc = (w["x0"] + w["x1"]) / 2
+                    for i in range(7):
+                        if bounds[i] - 2 <= xc < bounds[i + 1] + 2:
+                            cells[COLS2[i]].append(w)
+                            break
+                t = {c: _txt(cells[c]) for c in COLS2}
+                if "FECHAHORA" in (t["fecha"] + t["hora"] + t["concepto"]).upper().replace(" ", ""):
+                    continue   # encabezado de la tabla
+
+                if DDMM_RE.match(t["fecha"]):
+                    filas.append(t)
+                elif filas:
+                    # continuación de la fila anterior (cortada entre hojas)
+                    prev = filas[-1]
+                    for c in COLS2:
+                        if t[c]:
+                            if c in ("deb", "cred", "saldo") and prev[c]:
+                                continue
+                            prev[c] = f"{prev[c]} {t[c]}".strip()
+
+    out = []
+    for f in reversed(filas):
+        md = DDMM_RE.match(f["fecha"])
+        my = YEAR_RE.search(f["fecha"])
+        if not md or not my:
+            continue
+        hh = re.findall(r"\d{1,2}", f["hora"])
+        hora = f"{int(hh[0]):02d}:{int(hh[1]):02d}" if len(hh) >= 2 else "00:00"
+        fecha = pd.to_datetime(f"{my.group(1)}/{md.group(2)}/{md.group(1)} {hora}",
+                               format="%Y/%m/%d %H:%M", errors="coerce")
+        deb = _to_float(f["deb"]) if MONEY2_RE.match(f["deb"]) else 0.0
+        cred = _to_float(f["cred"]) if MONEY2_RE.match(f["cred"]) else 0.0
+        saldo = _to_float(f["saldo"]) if MONEY2_RE.match(f["saldo"]) else 0.0
+        out.append([fecha, _join_desc(f["concepto"], f["detalle"]), deb, cred, saldo])
+
+    df = pd.DataFrame(out, columns=["Fecha", "Descripción", "Débito", "Crédito", "Saldo"])
+
+    # Control: saldo anterior - débito + crédito = saldo
+    prev = None
+    for i in range(len(df)):
+        if prev is not None:
+            esperado = round(prev - df.at[i, "Débito"] + df.at[i, "Crédito"], 2)
+            if abs(esperado - df.at[i, "Saldo"]) > 0.01:
+                df.at[i, "Descripción"] = f"{df.at[i, 'Descripción']} [REVISAR: no cierra con el saldo anterior]"
+        prev = df.at[i, "Saldo"]
+    return df
+
+
+def parse_pdf(file_bytes: bytes) -> pd.DataFrame:
+    """Supervielle formato 2. Prueba primero el formato 'Movimientos de cuenta'
+    (sin líneas) y, si no aplica, el formato de tabla con líneas."""
+    try:
+        df = _parse_pdf_movimientos(file_bytes)
+    except Exception:
+        df = pd.DataFrame()
+    if df is not None and not df.empty:
+        return df
+    return _parse_pdf_tabla_lineas(file_bytes)
